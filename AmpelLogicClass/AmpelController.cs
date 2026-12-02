@@ -253,6 +253,13 @@ public sealed class AmpelController : IAsyncDisposable
             case AmpelPhase.RotGelb:
                 SetAll(AmpelStateEnum.Rot);
                 foreach (var signal in _activeGroup) _states[signal] = AmpelStateEnum.Grün;
+                // Normale Anforderungen gelten ab dem tatsächlichen Grünbeginn als bedient.
+                // Notfallanforderungen bleiben unabhängig davon dauerhaft aktiv.
+                if (_currentEmergencyRequest is null)
+                {
+                    foreach (var signal in _activeGroup)
+                        _requests.RemoveAll(x => ToSignal(x) == signal);
+                }
                 _phase = AmpelPhase.Grün; _phaseEndsAt = now + _timing.Green;
                 break;
 
@@ -263,13 +270,6 @@ public sealed class AmpelController : IAsyncDisposable
 
             case AmpelPhase.Gelb:
                 SetAll(AmpelStateEnum.Rot);
-                // Nur normale Anforderungen werden nach ihrer Grünphase abgearbeitet.
-                // EmergencyRequests bleiben bis zum expliziten Cancel bestehen.
-                if (_currentEmergencyRequest is null)
-                {
-                    foreach (var signal in _activeGroup)
-                        _requests.RemoveAll(x => ToSignal(x) == signal);
-                }
                 _activeGroup = Array.Empty<AmpelSignal>();
                 _currentRequest = AmpelRequest.Keine;
                 _currentEmergencyRequest = null;
