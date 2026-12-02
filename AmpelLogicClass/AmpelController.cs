@@ -52,8 +52,13 @@ public sealed class AmpelController : IAsyncDisposable
             var now = DateTimeOffset.UtcNow;
             _mode = mode;
 
+            // - Ein geplanter Einzelsignalwechsel behält seine vollständigen Sicherheitszeiten.
+            if (_partialTransition && _emergencyRequests.Count == 0)
+            {
+                // - Der laufende Teilwechsel wird im neuen Betriebsmodus unverändert beendet.
+            }
             // - Eine bereits laufende Gelbphase bleibt auch bei Notfall und Moduswechsel bestehen.
-            if (_emergencyRequests.Count > 0 &&
+            else if (_emergencyRequests.Count > 0 &&
                 (_phase == AmpelPhase.Gelb || _phase == AmpelPhase.RotGelb || _phase == AmpelPhase.Grundstellung))
             {
                 // - Laufende Gelb- und Rot-Gelb-Übergänge auch bei Moduswechsel vollständig beenden.
@@ -544,13 +549,20 @@ public sealed class AmpelController : IAsyncDisposable
 
             if (_transitionInGroup.Length > 0)
             {
-                // - Erst nach vollständigem Gelb die neuen Signale mit Rot-Gelb vorbereiten.
-                foreach (var signal in _transitionInGroup)
-                    _states[signal] = AmpelStateEnum.RotGelb;
-                _phase = AmpelPhase.RotGelb;
-                _phaseEndsAt = now + _timing.RedYellow;
+                // - Zwischen Gelb und Rot-Gelb die vollständige All-Rot-Räumzeit einhalten.
+                _phase = AmpelPhase.Grundstellung;
+                _phaseEndsAt = now + _timing.AllRed;
                 return CreateReturn();
             }
+        }
+        else if (_phase == AmpelPhase.Grundstellung)
+        {
+            // - Nach All-Rot die neuen Signale mit Rot-Gelb vorbereiten.
+            foreach (var signal in _transitionInGroup)
+                _states[signal] = AmpelStateEnum.RotGelb;
+            _phase = AmpelPhase.RotGelb;
+            _phaseEndsAt = now + _timing.RedYellow;
+            return CreateReturn();
         }
         else if (_phase == AmpelPhase.RotGelb)
         {
