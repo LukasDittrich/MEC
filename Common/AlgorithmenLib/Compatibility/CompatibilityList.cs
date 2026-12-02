@@ -7,11 +7,11 @@ namespace AlgorithmenLib.Compatibility;
 public sealed class CompatibilityList<T> where T : notnull
 {
     private readonly Dictionary<T, HashSet<T>> _compatibleItems;
-    private readonly T[] _items;
+    private readonly IReadOnlyList<T> _items;
 
     internal CompatibilityList(IReadOnlyList<T> items, Dictionary<T, HashSet<T>> compatibleItems)
     {
-        _items = items.ToArray();
+        _items = Array.AsReadOnly(items.ToArray());
         _compatibleItems = compatibleItems;
     }
 
@@ -37,7 +37,7 @@ public sealed class CompatibilityList<T> where T : notnull
         if (!_compatibleItems.TryGetValue(item, out HashSet<T>? compatible))
             throw new ArgumentException("The item is not part of this compatibility list.", nameof(item));
 
-        return compatible;
+        return compatible.ToArray();
     }
 
     public bool Contains(T item) => _compatibleItems.ContainsKey(item);
