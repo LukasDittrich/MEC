@@ -1,39 +1,35 @@
-﻿using AmpelLib;
-using System.Text;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Documents;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Navigation;
-using System.Windows.Shapes;
 using static AmpelLib.AmpelEnum;
 
 namespace AmpelTestWPF
 {
-	/// <summary>
-	/// Interaction logic for MainWindow.xaml
-	/// </summary>
-	public partial class MainWindow : Window
-	{
-		public MainWindow()
-		{
-			InitializeComponent();
+    public partial class MainWindow : Window
+    {
+        public MainWindow()
+        {
+            InitializeComponent();
 
-			foreach (AmpelStateEnum txt in Enum.GetValues< AmpelStateEnum>())
-			{
-				ComboBox.Items.Add(txt);
-			}
+            RequestComboBox.ItemsSource = Enum.GetValues<AmpelRequest>()
+                .Where(request => request != AmpelRequest.Keine);
 
+            RequestComboBox.SelectedIndex = 0;
+        }
 
-		}
+        private async void Window_Loaded(object sender, RoutedEventArgs e)
+        {
+            App.AmpelLogic.BetribsModusÄndern(AmpelOperationMode.Abfrage);
+            await App.AmpelLogic.StartAsync();
+        }
 
-		private void ComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-		{
-			AmpelStateEnum variable = (AmpelStateEnum)ComboBox.SelectedItem;
-			Ampel1.ChangeCollor(variable);
-		}
-	}
+        private void RequestButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (RequestComboBox.SelectedItem is AmpelRequest request)
+                App.AmpelLogic.Anfrage(request);
+        }
+
+        private async void Window_Closed(object? sender, EventArgs e)
+        {
+            await App.AmpelLogic.StopAsync();
+        }
+    }
 }
