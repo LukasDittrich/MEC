@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/CARSYSTEM/" />
+  <Folder Name="/CARSYSTEM/Ampel/">
+    <Project Path="AmpelLogicClass/AmpelLib.csproj" />
+    <Project Path="AmpelTest/AmpelTest.csproj" />
+    <Project Path="AmpelTestWPF/AmpelTestWPF.csproj" />
+  </Folder>
+  <Project Path="ConsoleTest/ConsoleTest.csproj" />
+  <Project Path="MECTEST/MECTEST.csproj" />
+</Solution>
