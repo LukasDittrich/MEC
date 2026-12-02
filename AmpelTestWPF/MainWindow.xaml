@@ -5,29 +5,79 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:AmpelTestWPF"
         mc:Ignorable="d"
-        Title="Ampeltest" Height="500" Width="900"
+        Title="Ampeltest" Height="720" Width="1100"
+        MinHeight="600" MinWidth="900"
         Loaded="Window_Loaded"
         Closed="Window_Closed">
     <Grid Margin="12">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="240"/>
+            <ColumnDefinition Width="330"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <StackPanel Grid.Column="0" Margin="0,0,12,0">
-            <TextBlock Text="Ampelanforderung"
-                       FontSize="18"
-                       FontWeight="SemiBold"
-                       Margin="0,0,0,12"/>
+        <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Margin="0,0,12,0">
+            <StackPanel>
+                <TextBlock Text="Betriebsmodus"
+                           FontSize="18"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,8"/>
 
-            <ComboBox x:Name="RequestComboBox"
-                      MinHeight="30"
-                      Margin="0,0,0,8"/>
+                <ComboBox x:Name="ModeComboBox"
+                          MinHeight="30"
+                          Margin="0,0,0,16"
+                          SelectionChanged="ModeComboBox_SelectionChanged"/>
 
-            <Button Content="Request anfordern"
-                    MinHeight="34"
-                    Click="RequestButton_Click"/>
-        </StackPanel>
+                <TextBlock Text="Normale Ampelanforderung"
+                           FontSize="18"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,8"/>
+
+                <ComboBox x:Name="RequestComboBox"
+                          MinHeight="30"
+                          Margin="0,0,0,8"/>
+
+                <Button Content="Request anfordern"
+                        MinHeight="34"
+                        Click="RequestButton_Click"
+                        Margin="0,0,0,12"/>
+
+                <TextBlock Text="Aktuell offene Requests"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,4"/>
+
+                <ListView x:Name="PendingRequestsListView"
+                          Height="115"
+                          Margin="0,0,0,16"/>
+
+                <Separator Margin="0,0,0,12"/>
+
+                <TextBlock Text="Notfallanforderung"
+                           FontSize="18"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,8"/>
+
+                <ComboBox x:Name="EmergencyRequestComboBox"
+                          MinHeight="30"
+                          Margin="0,0,0,8"/>
+
+                <Button Content="Notfall anfordern"
+                        MinHeight="34"
+                        Click="EmergencyRequestButton_Click"
+                        Margin="0,0,0,12"/>
+
+                <TextBlock Text="Aktive Notfall-Requests"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,4"/>
+
+                <ListView x:Name="PendingEmergencyRequestsListView"
+                          Height="115"
+                          Margin="0,0,0,8"/>
+
+                <Button Content="Ausgewählten Notfall löschen"
+                        MinHeight="34"
+                        Click="CancelEmergencyRequestButton_Click"/>
+            </StackPanel>
+        </ScrollViewer>
 
         <Frame Grid.Column="1"
                NavigationUIVisibility="Hidden">
