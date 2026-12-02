@@ -1,4 +1,5 @@
 using AlgorithmenLib.Compatibility;
+using static AmpelLib.AmpelEnum;
 
 namespace AmpelLib;
 
@@ -8,19 +9,24 @@ public sealed class AmpelController : IAsyncDisposable
     private readonly object _sync = new();
     private readonly AmpelTiming _timing;
     private readonly CompatibilityList<AmpelSignal> _compatibility = AmpelCompatibility.Create();
-    private readonly List<AmpelSignal> _requests = new();
-    private readonly Dictionary<AmpelSignal, AmpelState> _states =
-        Enum.GetValues<AmpelSignal>().ToDictionary(x => x, _ => AmpelState.Rot);
+    private readonly List<AmpelRequest> _requests = new();
+    private readonly List<AmpelEmergencyRequest> _emergencyRequests = new();
+    private readonly Dictionary<AmpelSignal, AmpelStateEnum> _states =
+        Enum.GetValues<AmpelSignal>().ToDictionary(x => x, _ => AmpelStateEnum.Rot);
+
     private CancellationTokenSource? _cts;
     private Task? _worker;
     private AmpelOperationMode _mode = AmpelOperationMode.Aus;
     private AmpelPhase _phase = AmpelPhase.Aus;
     private AmpelSignal[] _activeGroup = Array.Empty<AmpelSignal>();
+    private AmpelRequest _currentRequest = AmpelRequest.Keine;
+    private AmpelEmergencyRequest? _currentEmergencyRequest;
     private DateTimeOffset _phaseEndsAt, _nextBlinkAt;
     private bool _blinkOn;
     private int _serviceIndex;
 
-    public event EventHandler<AmpelSnapshot>? StateChanged;
+    /// <summary>Raised whenever the public ampel state changes. The event argument is AmpelReturnClass.</summary>
+    public event EventHandler<AmpelReturnClass>? AmpelChaged;
 
     public AmpelController(AmpelTiming? timing = null)
     {
@@ -28,55 +34,94 @@ public sealed class AmpelController : IAsyncDisposable
         _timing.Validate();
     }
 
-    public AmpelSnapshot Snapshot { get { lock (_sync) return CreateSnapshot(); } }
+    public AmpelReturnClass Snapshot { get { lock (_sync) return CreateReturn(); } }
     public bool IsRunning { get { lock (_sync) return _worker is { IsCompleted: false }; } }
 
     public void SetOperationMode(AmpelOperationMode mode)
     {
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
-        AmpelSnapshot snapshot;
+        AmpelReturnClass result;
         lock (_sync)
         {
             _mode = mode;
             _activeGroup = Array.Empty<AmpelSignal>();
+            _currentRequest = AmpelRequest.Keine;
+            _currentEmergencyRequest = null;
             _phase = mode == AmpelOperationMode.Aus ? AmpelPhase.Aus : AmpelPhase.Grundstellung;
-            SetAll(mode == AmpelOperationMode.Aus ? AmpelState.Aus : AmpelState.Rot);
+            SetAll(mode == AmpelOperationMode.Aus ? AmpelStateEnum.Aus : AmpelStateEnum.Rot);
             _phaseEndsAt = DateTimeOffset.UtcNow;
             _nextBlinkAt = DateTimeOffset.UtcNow;
             _blinkOn = false;
             _serviceIndex = 0;
-            snapshot = CreateSnapshot();
+            result = CreateReturn();
         }
-        Publish(snapshot);
+        Publish(result);
     }
 
-    public void Request(AmpelSignal signal)
+    /// <summary>Normale Anforderung: wird nach abgeschlossener Grün- und Gelbphase entfernt.</summary>
+    public void Request(AmpelRequest request)
     {
-        if (!Enum.IsDefined(signal)) throw new ArgumentOutOfRangeException(nameof(signal));
-        AmpelSnapshot snapshot;
+        if (request == AmpelRequest.Keine || !Enum.IsDefined(request))
+            throw new ArgumentOutOfRangeException(nameof(request));
+        AmpelReturnClass result;
         lock (_sync)
         {
-            if (!_requests.Contains(signal)) _requests.Add(signal);
-            snapshot = CreateSnapshot();
+            if (!_requests.Contains(request)) _requests.Add(request);
+            result = CreateReturn();
         }
-        Publish(snapshot);
+        Publish(result);
     }
 
-    public bool CancelRequest(AmpelSignal signal)
+    /// <summary>Aktiviert eine dauerhafte Notfallanforderung. Sie wird nicht automatisch entfernt.</summary>
+    public void EmergencyRequest(AmpelEmergencyRequest request)
     {
-        AmpelSnapshot snapshot;
+        if (!Enum.IsDefined(request)) throw new ArgumentOutOfRangeException(nameof(request));
+        AmpelReturnClass result;
+        lock (_sync)
+        {
+            if (!_emergencyRequests.Contains(request)) _emergencyRequests.Add(request);
+            result = CreateReturn();
+        }
+        Publish(result);
+    }
+
+    /// <summary>Entfernt eine zuvor aktivierte Notfallanforderung.</summary>
+    public bool CancelEmergencyRequest(AmpelEmergencyRequest request)
+    {
+        AmpelReturnClass result;
         bool removed;
-        lock (_sync) { removed = _requests.Remove(signal); snapshot = CreateSnapshot(); }
-        if (removed) Publish(snapshot);
+        lock (_sync)
+        {
+            removed = _emergencyRequests.Remove(request);
+            if (_currentEmergencyRequest == request && _phase == AmpelPhase.Grundstellung)
+                _currentEmergencyRequest = null;
+            result = CreateReturn();
+        }
+        if (removed) Publish(result);
+        return removed;
+    }
+
+    public bool CancelRequest(AmpelRequest request)
+    {
+        AmpelReturnClass result;
+        bool removed;
+        lock (_sync) { removed = _requests.Remove(request); result = CreateReturn(); }
+        if (removed) Publish(result);
         return removed;
     }
 
     public void ClearRequests()
     {
-        AmpelSnapshot snapshot;
-        lock (_sync) { _requests.Clear(); snapshot = CreateSnapshot(); }
-        Publish(snapshot);
+        AmpelReturnClass result;
+        lock (_sync) { _requests.Clear(); result = CreateReturn(); }
+        Publish(result);
     }
+
+    // Namen der ursprünglichen AmpelLogic-Schnittstelle als direkte Methoden.
+    public void Anfrage(AmpelRequest request) => Request(request);
+    public void NotfallAnfrage(AmpelEmergencyRequest request) => EmergencyRequest(request);
+    public bool NotfallAnfrageLöschen(AmpelEmergencyRequest request) => CancelEmergencyRequest(request);
+    public void BetribsModusÄndern(AmpelOperationMode mode) => SetOperationMode(mode);
 
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -98,17 +143,20 @@ public sealed class AmpelController : IAsyncDisposable
             try { await worker.ConfigureAwait(false); }
             catch (OperationCanceledException) { }
         }
-        AmpelSnapshot snapshot;
+
+        AmpelReturnClass result;
         lock (_sync)
         {
-            SetAll(AmpelState.Aus);
+            SetAll(AmpelStateEnum.Aus);
             _mode = AmpelOperationMode.Aus;
             _phase = AmpelPhase.Aus;
             _activeGroup = Array.Empty<AmpelSignal>();
-            snapshot = CreateSnapshot();
+            _currentRequest = AmpelRequest.Keine;
+            _currentEmergencyRequest = null;
+            result = CreateReturn();
             _cts?.Dispose(); _cts = null; _worker = null;
         }
-        Publish(snapshot);
+        Publish(result);
     }
 
     private async Task RunAsync(CancellationToken token)
@@ -116,13 +164,13 @@ public sealed class AmpelController : IAsyncDisposable
         using var timer = new PeriodicTimer(_timing.TickInterval);
         while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
         {
-            AmpelSnapshot? changed;
+            AmpelReturnClass? changed;
             lock (_sync) changed = Advance(DateTimeOffset.UtcNow);
             if (changed is not null) Publish(changed);
         }
     }
 
-    private AmpelSnapshot? Advance(DateTimeOffset now)
+    private AmpelReturnClass? Advance(DateTimeOffset now)
     {
         switch (_mode)
         {
@@ -130,21 +178,23 @@ public sealed class AmpelController : IAsyncDisposable
             case AmpelOperationMode.Standby:
                 if (now < _nextBlinkAt) return null;
                 _blinkOn = !_blinkOn;
-                SetAll(AmpelState.Rot);
+                SetAll(AmpelStateEnum.Rot);
                 foreach (var signal in Enum.GetValues<AmpelSignal>())
                     if ((int)signal / 100 == 2 && (int)signal % 10 != 3)
-                        _states[signal] = _blinkOn ? AmpelState.Gelb : AmpelState.Aus;
+                        _states[signal] = _blinkOn ? AmpelStateEnum.Gelb : AmpelStateEnum.Aus;
                 _phase = AmpelPhase.StandbyBlinken;
                 _nextBlinkAt = now + _timing.StandbyBlinkInterval;
-                return CreateSnapshot();
+                return CreateReturn();
+
             case AmpelOperationMode.Service:
                 if (now < _phaseEndsAt) return null;
                 var all = Enum.GetValues<AmpelSignal>();
-                SetAll(AmpelState.Rot);
-                _states[all[_serviceIndex++ % all.Length]] = AmpelState.Gruen;
+                SetAll(AmpelStateEnum.Rot);
+                _states[all[_serviceIndex++ % all.Length]] = AmpelStateEnum.Grün;
                 _phase = AmpelPhase.Service;
                 _phaseEndsAt = now + _timing.ServiceStep;
-                return CreateSnapshot();
+                return CreateReturn();
+
             case AmpelOperationMode.Intervall:
             case AmpelOperationMode.Abfrage:
                 return AdvanceNormal(now);
@@ -152,68 +202,133 @@ public sealed class AmpelController : IAsyncDisposable
         }
     }
 
-    private AmpelSnapshot? AdvanceNormal(DateTimeOffset now)
+    private AmpelReturnClass? AdvanceNormal(DateTimeOffset now)
     {
         if (_phase == AmpelPhase.Grundstellung)
         {
             if (now < _phaseEndsAt) return null;
-            if (_mode == AmpelOperationMode.Intervall && _requests.Count == 0)
-                _requests.AddRange(new[] { AmpelSignal.Ampel1_11, AmpelSignal.Ampel1_21 });
-            if (_requests.Count == 0)
+
+            // Notfälle haben Vorrang vor normalen Anforderungen.
+            // Sie bleiben in der Liste und werden nach jedem Umlauf erneut bedient.
+            if (_emergencyRequests.Count > 0)
             {
-                SetAll(AmpelState.Rot);
-                _phaseEndsAt = now + _timing.TickInterval;
-                return null;
+                var emergencySignals = _emergencyRequests
+                    .SelectMany(GetEmergencySignals)
+                    .Distinct()
+                    .ToArray();
+                var selection = CompatibleGroupSelector.SelectBestGroup(emergencySignals, _compatibility);
+                _activeGroup = selection.Group.ToArray();
+                _currentEmergencyRequest = _emergencyRequests.FirstOrDefault();
+                _currentRequest = AmpelRequest.Keine;
+            }
+            else
+            {
+                if (_mode == AmpelOperationMode.Intervall && _requests.Count == 0)
+                    _requests.AddRange(new[] { AmpelRequest.Anfrage1_11, AmpelRequest.Anfrage1_21 });
+
+                if (_requests.Count == 0)
+                {
+                    SetAll(AmpelStateEnum.Rot);
+                    _phaseEndsAt = now + _timing.TickInterval;
+                    return null;
+                }
+
+                var requestedSignals = _requests.Select(ToSignal).ToArray();
+                var selection = CompatibleGroupSelector.SelectBestGroup(requestedSignals, _compatibility);
+                _activeGroup = selection.Group.ToArray();
+                _currentRequest = _requests.First(x => selection.MatchedRequests.Contains(ToSignal(x)));
+                _currentEmergencyRequest = null;
             }
 
-            var selection = CompatibleGroupSelector.SelectBestGroup(_requests, _compatibility);
-            _activeGroup = selection.Group.ToArray();
-            SetAll(AmpelState.Rot);
-            foreach (var signal in _activeGroup) _states[signal] = AmpelState.RotGelb;
+            SetAll(AmpelStateEnum.Rot);
+            foreach (var signal in _activeGroup) _states[signal] = AmpelStateEnum.RotGelb;
             _phase = AmpelPhase.RotGelb;
             _phaseEndsAt = now + _timing.RedYellow;
-            return CreateSnapshot();
+            return CreateReturn();
         }
 
         if (now < _phaseEndsAt) return null;
         switch (_phase)
         {
             case AmpelPhase.RotGelb:
-                SetAll(AmpelState.Rot);
-                foreach (var signal in _activeGroup) _states[signal] = AmpelState.Gruen;
-                _phase = AmpelPhase.Gruen; _phaseEndsAt = now + _timing.Green;
+                SetAll(AmpelStateEnum.Rot);
+                foreach (var signal in _activeGroup) _states[signal] = AmpelStateEnum.Grün;
+                _phase = AmpelPhase.Grün; _phaseEndsAt = now + _timing.Green;
                 break;
-            case AmpelPhase.Gruen:
-                foreach (var signal in _activeGroup) _states[signal] = AmpelState.Gelb;
+
+            case AmpelPhase.Grün:
+                foreach (var signal in _activeGroup) _states[signal] = AmpelStateEnum.Gelb;
                 _phase = AmpelPhase.Gelb; _phaseEndsAt = now + _timing.Yellow;
                 break;
+
             case AmpelPhase.Gelb:
-                SetAll(AmpelState.Rot);
-                foreach (var signal in _activeGroup) _requests.Remove(signal);
+                SetAll(AmpelStateEnum.Rot);
+                // Nur normale Anforderungen werden nach ihrer Grünphase abgearbeitet.
+                // EmergencyRequests bleiben bis zum expliziten Cancel bestehen.
+                if (_currentEmergencyRequest is null)
+                {
+                    foreach (var signal in _activeGroup)
+                        _requests.RemoveAll(x => ToSignal(x) == signal);
+                }
                 _activeGroup = Array.Empty<AmpelSignal>();
-                _phase = AmpelPhase.Grundstellung; _phaseEndsAt = now + _timing.AllRed;
+                _currentRequest = AmpelRequest.Keine;
+                _currentEmergencyRequest = null;
+                _phase = AmpelPhase.Grundstellung;
+                _phaseEndsAt = now + _timing.AllRed;
                 break;
         }
-        return CreateSnapshot();
+        return CreateReturn();
     }
 
-    private void SetAll(AmpelState state)
+    private static AmpelSignal ToSignal(AmpelRequest request) => (AmpelSignal)(int)request;
+
+    private static IEnumerable<AmpelSignal> GetEmergencySignals(AmpelEmergencyRequest request) =>
+        request switch
+        {
+            AmpelEmergencyRequest.NotfallAnfrage1_1 => new[] { AmpelSignal.Ampel1_11, AmpelSignal.Ampel1_12 },
+            AmpelEmergencyRequest.NotfallAnfrage1_2 => new[] { AmpelSignal.Ampel1_21, AmpelSignal.Ampel1_22 },
+            AmpelEmergencyRequest.NotfallAnfrage2_1 => new[] { AmpelSignal.Ampel2_11, AmpelSignal.Ampel2_12 },
+            AmpelEmergencyRequest.NotfallAnfrage2_2 => new[] { AmpelSignal.Ampel2_21, AmpelSignal.Ampel2_22 },
+            _ => Array.Empty<AmpelSignal>()
+        };
+
+    private void SetAll(AmpelStateEnum state)
     {
         foreach (var key in _states.Keys.ToArray()) _states[key] = state;
     }
 
-    private AmpelSnapshot CreateSnapshot() => new()
+    private AmpelReturnClass CreateReturn()
     {
-        Timestamp = DateTimeOffset.Now,
-        OperationMode = _mode,
-        Phase = _phase,
-        Signals = new Dictionary<AmpelSignal, AmpelState>(_states),
-        ActiveGroup = _activeGroup.ToArray(),
-        PendingRequests = _requests.ToArray(),
-        PhaseTimeRemaining = _phaseEndsAt > DateTimeOffset.UtcNow
-            ? _phaseEndsAt - DateTimeOffset.UtcNow : TimeSpan.Zero
-    };
+        AmpelStateEnum Get(AmpelSignal signal) => _states[signal];
+        return new AmpelReturnClass
+        {
+            Timestamp = DateTimeOffset.Now,
+            Ampel1_11 = Get(AmpelSignal.Ampel1_11),
+            Ampel1_12 = Get(AmpelSignal.Ampel1_12),
+            Ampel1_13 = Get(AmpelSignal.Ampel1_13),
+            Ampel1_21 = Get(AmpelSignal.Ampel1_21),
+            Ampel1_22 = Get(AmpelSignal.Ampel1_22),
+            Ampel1_23 = Get(AmpelSignal.Ampel1_23),
+            Ampel2_11 = Get(AmpelSignal.Ampel2_11),
+            Ampel2_12 = Get(AmpelSignal.Ampel2_12),
+            Ampel2_13 = Get(AmpelSignal.Ampel2_13),
+            Ampel2_21 = Get(AmpelSignal.Ampel2_21),
+            Ampel2_22 = Get(AmpelSignal.Ampel2_22),
+            Ampel2_23 = Get(AmpelSignal.Ampel2_23),
+            OperationMode = _mode,
+            CurrentRequest = _currentRequest,
+            CurrentEmergencyRequest = _currentEmergencyRequest,
+            CurrentState = _activeGroup.Length == 0 ? AmpelStateEnum.Aus :
+                _states[_activeGroup[0]],
+            Phase = _phase,
+            PendingRequests = _requests.ToArray(),
+            PendingEmergencyRequests = _emergencyRequests.ToArray(),
+            ActiveGroup = _activeGroup.ToArray(),
+            PhaseTimeRemaining = _phaseEndsAt > DateTimeOffset.UtcNow
+                ? _phaseEndsAt - DateTimeOffset.UtcNow : TimeSpan.Zero
+        };
+    }
 
-    private void Publish(AmpelSnapshot snapshot) => StateChanged?.Invoke(this, snapshot);
+    private void Publish(AmpelReturnClass result) => AmpelChaged?.Invoke(this, result);
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
 }
