@@ -48,7 +48,7 @@ public sealed class AmpelController : IAsyncDisposable
             _mode = mode;
 
             // - Eine bereits laufende Gelbphase bleibt auch bei Notfall und Moduswechsel bestehen.
-            if (_emergencyRequests.Count > 0 && _phase is AmpelPhase.Gelb or AmpelPhase.RotGelb)
+            if (_emergencyRequests.Count > 0 && (_phase == AmpelPhase.Gelb || _phase == AmpelPhase.RotGelb))
             {
                 // - Laufende Gelb- und Rot-Gelb-Übergänge auch bei Moduswechsel vollständig beenden.
             }
@@ -122,6 +122,12 @@ public sealed class AmpelController : IAsyncDisposable
                     _states[signal] = AmpelStateEnum.Gelb;
                 _phase = AmpelPhase.Gelb;
                 _phaseEndsAt = now + _timing.Yellow;
+            }
+            else if (_phase == AmpelPhase.RotGelb &&
+                     (_emergencyRequests.Count != 1 || _currentEmergencyRequest is null))
+            {
+                // - Normales Rot-Gelb abbrechen oder bei mehreren Notfällen auf All-Rot zurückfallen.
+                BeginEmergencyTransition(now);
             }
             else if (_phase != AmpelPhase.Gelb && _phase != AmpelPhase.RotGelb &&
                      !(_phase == AmpelPhase.Grundstellung && now < _phaseEndsAt))
