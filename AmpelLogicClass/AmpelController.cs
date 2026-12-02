@@ -48,9 +48,9 @@ public sealed class AmpelController : IAsyncDisposable
             _mode = mode;
 
             // - Eine bereits laufende Gelbphase bleibt auch bei Notfall und Moduswechsel bestehen.
-            if (_emergencyRequests.Count > 0 && _phase == AmpelPhase.Gelb)
+            if (_emergencyRequests.Count > 0 && _phase is AmpelPhase.Gelb or AmpelPhase.RotGelb)
             {
-                // - Gelb-Timer und aktive Gelbsignale unverändert weiterlaufen lassen.
+                // - Laufende Gelb- und Rot-Gelb-Übergänge auch bei Moduswechsel vollständig beenden.
             }
             // - Aktive Notfälle behalten unabhängig vom Betriebsmodus Vorrang, sobald Gelb beendet ist.
             else if (_emergencyRequests.Count > 0)
@@ -68,8 +68,8 @@ public sealed class AmpelController : IAsyncDisposable
                 _phase = AmpelPhase.Gelb;
                 _phaseEndsAt = now + _timing.Yellow;
             }
-            // - Eine bereits laufende Gelbphase wird nicht zurückgesetzt.
-            else if (_phase != AmpelPhase.Gelb)
+            // - Eine bereits laufende Gelb- oder Rot-Gelb-Phase wird nicht zurückgesetzt.
+            else if (_phase != AmpelPhase.Gelb && _phase != AmpelPhase.RotGelb)
             {
                 _activeGroup = Array.Empty<AmpelSignal>();
                 _currentRequest = AmpelRequest.Keine;
@@ -116,19 +116,20 @@ public sealed class AmpelController : IAsyncDisposable
             var now = DateTimeOffset.UtcNow;
             if (_phase == AmpelPhase.Grün)
             {
-                // - Grün-Timer sofort abbrechen und die aktuell grüne Gruppe auf Gelb schalten.
-                // - Erst nach der vollständigen Gelbzeit darf die Notfallfreigabe erfolgen.
-                foreach (var signal in _activeGroup)
+                // - Grün-Timer sofort abbrechen und alle aktuell grünen Signale auf Gelb schalten.
+                // - Nach Gelb folgen All-Rot und Rot-Gelb, bevor der Notfall Grün erhält.
+                foreach (var signal in _states.Where(x => x.Value == AmpelStateEnum.Grün).Select(x => x.Key))
                     _states[signal] = AmpelStateEnum.Gelb;
                 _phase = AmpelPhase.Gelb;
                 _phaseEndsAt = now + _timing.Yellow;
             }
-            else if (_phase != AmpelPhase.Gelb)
+            else if (_phase != AmpelPhase.Gelb && _phase != AmpelPhase.RotGelb &&
+                     !(_phase == AmpelPhase.Grundstellung && now < _phaseEndsAt))
             {
-                // - Ohne laufende Gelbphase kann die Notfallregel sofort sicher angewendet werden.
-                ApplyEmergencyState(now);
+                // - Bei bereits bestehendem All-Rot direkt Rot-Gelb starten.
+                BeginEmergencyTransition(now);
             }
-            // - Eine bereits laufende Gelbphase bleibt unverändert und läuft vollständig ab.
+            // - Laufende Gelb-, Rot-Gelb- und All-Rot-Sicherheitszeiten bleiben erhalten.
             result = CreateReturn();
         }
         Publish(result);
@@ -141,21 +142,37 @@ public sealed class AmpelController : IAsyncDisposable
         bool removed;
         lock (_sync)
         {
-            // - Notfall aus der aktiven Liste entfernen.
+            var now = DateTimeOffset.UtcNow;
+            // - Vor dem Entfernen feststellen, ob genau diese Anforderung gerade Grün hält.
+            var wasActiveGreen = _phase == AmpelPhase.Grün && _currentEmergencyRequest == request;
             removed = _emergencyRequests.Remove(request);
             if (removed)
             {
-                // - Verbleibenden einzelnen Notfall übernehmen oder Normalbetrieb vorbereiten.
-                if (_emergencyRequests.Count > 0)
-                    ApplyEmergencyState(DateTimeOffset.UtcNow);
+                if (wasActiveGreen)
+                {
+                    // - Eine aufgehobene Notfallfreigabe muss erst die vollständige Gelbzeit durchlaufen.
+                    foreach (var signal in _activeGroup) _states[signal] = AmpelStateEnum.Gelb;
+                    _phase = AmpelPhase.Gelb;
+                    _phaseEndsAt = now + _timing.Yellow;
+                }
+                else if (_phase == AmpelPhase.Gelb)
+                {
+                    // - Eine bereits laufende Gelbphase wird auch beim Löschen vollständig beendet.
+                }
+                else if (_emergencyRequests.Count > 0)
+                {
+                    // - Verbleibenden Notfall sicher über Rot-Gelb neu freigeben.
+                    BeginEmergencyTransition(now);
+                }
                 else
                 {
+                    // - Ohne aktive Notfälle bleibt die Anlage auf Rot bzw. im Modus Aus dunkel.
                     _activeGroup = Array.Empty<AmpelSignal>();
                     _currentEmergencyRequest = null;
                     _currentRequest = AmpelRequest.Keine;
                     _phase = _mode == AmpelOperationMode.Aus ? AmpelPhase.Aus : AmpelPhase.Grundstellung;
                     SetAll(_mode == AmpelOperationMode.Aus ? AmpelStateEnum.Aus : AmpelStateEnum.Rot);
-                    _phaseEndsAt = DateTimeOffset.UtcNow + _timing.AllRed;
+                    _phaseEndsAt = now + _timing.AllRed;
                 }
             }
             result = CreateReturn();
@@ -255,21 +272,45 @@ public sealed class AmpelController : IAsyncDisposable
 
     private AmpelReturnClass? Advance(DateTimeOffset now)
     {
-        // - Aktive Notfälle bleiben nach erfolgter Freigabe ohne Grün-Timer dauerhaft bestehen.
-        if (_emergencyRequests.Count > 0 && _phase != AmpelPhase.Gelb)
-            return null;
-
-        // - Eine begonnene Gelbphase wird vollständig beendet, auch bei Notfall oder Moduswechsel.
-        if (_phase == AmpelPhase.Gelb)
+        // - Notfälle bleiben dauerhaft aktiv; ihre Übergangsphasen werden aber vollständig abgearbeitet.
+        if (_emergencyRequests.Count > 0)
         {
-            if (now < _phaseEndsAt) return null;
-
-            if (_emergencyRequests.Count > 0)
+            if (_phase == AmpelPhase.Gelb)
             {
-                // - Nach Ablauf der Gelbzeit Notfallregel anwenden: Einzelnotfall Grün, mehrere All-Rot.
+                // - Nach Gelb zunächst All-Rot und die Räumzeit abwarten.
+                if (now < _phaseEndsAt) return null;
+                SetAll(AmpelStateEnum.Rot);
+                _activeGroup = Array.Empty<AmpelSignal>();
+                _currentEmergencyRequest = null;
+                _phase = AmpelPhase.Grundstellung;
+                _phaseEndsAt = now + _timing.AllRed;
+                return CreateReturn();
+            }
+
+            if (_phase == AmpelPhase.Grundstellung)
+            {
+                // - Nach All-Rot die Notfallrichtung mit Rot-Gelb vorbereiten.
+                if (now < _phaseEndsAt) return null;
+                BeginEmergencyTransition(now);
+                return CreateReturn();
+            }
+
+            if (_phase == AmpelPhase.RotGelb)
+            {
+                // - Erst nach vollständigem Rot-Gelb darf die Notfallrichtung Grün erhalten.
+                if (now < _phaseEndsAt) return null;
                 ApplyEmergencyState(now);
                 return CreateReturn();
             }
+
+            // - Eine bereits freigegebene Notfallrichtung bleibt dauerhaft Grün.
+            return null;
+        }
+
+        // - Eine begonnene normale Gelbphase wird vollständig beendet.
+        if (_phase == AmpelPhase.Gelb)
+        {
+            if (now < _phaseEndsAt) return null;
 
             // - Ohne Notfall nach Gelb auf All-Rot bzw. im Modus Aus auf Dunkel wechseln.
             SetAll(_mode == AmpelOperationMode.Aus ? AmpelStateEnum.Aus : AmpelStateEnum.Rot);
@@ -388,9 +429,34 @@ public sealed class AmpelController : IAsyncDisposable
         return CreateReturn();
     }
 
+    private void BeginEmergencyTransition(DateTimeOffset now)
+    {
+        // - Vor der Notfallfreigabe alle Signale sperren und den normalen Anforderungszustand verlassen.
+        SetAll(AmpelStateEnum.Rot);
+        _currentRequest = AmpelRequest.Keine;
+        _phaseEndsAt = DateTimeOffset.MaxValue;
+
+        if (_emergencyRequests.Count != 1)
+        {
+            // - Bei mehreren gleichzeitigen Notfällen bleibt die komplette Anlage auf Rot.
+            _activeGroup = Array.Empty<AmpelSignal>();
+            _currentEmergencyRequest = null;
+            _phase = AmpelPhase.Grundstellung;
+            return;
+        }
+
+        // - Eine einzelne Notfallrichtung erhält zuerst Rot-Gelb.
+        _currentEmergencyRequest = _emergencyRequests[0];
+        _activeGroup = GetEmergencySignals(_currentEmergencyRequest.Value).ToArray();
+        foreach (var signal in _activeGroup)
+            _states[signal] = AmpelStateEnum.RotGelb;
+        _phase = AmpelPhase.RotGelb;
+        _phaseEndsAt = now + _timing.RedYellow;
+    }
+
     private void ApplyEmergencyState(DateTimeOffset now)
     {
-        // - Sofort alle laufenden Phasen und Grün-Timer abbrechen.
+        // - Nach vollständig abgelaufenem Rot-Gelb die Notfallrichtung dauerhaft Grün schalten.
         SetAll(AmpelStateEnum.Rot);
         _currentRequest = AmpelRequest.Keine;
         _phaseEndsAt = DateTimeOffset.MaxValue;
