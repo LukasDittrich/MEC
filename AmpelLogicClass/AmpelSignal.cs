@@ -8,6 +8,13 @@ public enum AmpelSignal
     Ampel2_21 = 221, Ampel2_22 = 222, Ampel2_23 = 223
 }
 
-public enum AmpelState { Aus = 0, Rot = 1, Gelb = 2, Gruen = 3, RotGelb = 12 }
-public enum AmpelOperationMode { Aus = 0, Standby = 1, Intervall = 2, Abfrage = 3, Service = 4 }
-public enum AmpelPhase { Aus, Grundstellung, RotGelb, Gruen, Gelb, StandbyBlinken, Service }
+public enum AmpelPhase
+{
+    Aus,
+    Grundstellung,
+    RotGelb,
+    Grün,
+    Gelb,
+    StandbyBlinken,
+    Service
+}
