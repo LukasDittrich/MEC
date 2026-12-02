@@ -54,9 +54,11 @@ public sealed class AmpelController : IAsyncDisposable
             }
             // - Laufendes Grün wird beim Moduswechsel zuerst regulär gelb.
             // - Die begonnene Gelbzeit läuft vollständig ab.
-            else if (_phase == AmpelPhase.Grün)
+            else if (_phase == AmpelPhase.Grün ||
+                     (_phase == AmpelPhase.Service && _states.Values.Contains(AmpelStateEnum.Grün)))
             {
-                foreach (var signal in _activeGroup)
+                // - Auch ein gerade grünes Servicesignal muss vor dem Moduswechsel gelb werden.
+                foreach (var signal in _states.Where(x => x.Value == AmpelStateEnum.Grün).Select(x => x.Key))
                     _states[signal] = AmpelStateEnum.Gelb;
                 _phase = AmpelPhase.Gelb;
                 _phaseEndsAt = now + _timing.Yellow;
