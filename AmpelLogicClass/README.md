@@ -16,8 +16,8 @@ var controller = new AmpelController(new AmpelTiming
 
 controller.StateChanged += (_, snapshot) =>
 {
-    // Das Event kommt vom Hintergrundthread.
-    // WPF-Änderungen deshalb über Dispatcher.Invoke/BeginInvoke ausführen.
+    // Das Event kann vom aufrufenden oder vom Taktgeber-Thread kommen.
+    // WPF-Änderungen deshalb immer über Dispatcher.Invoke/BeginInvoke ausführen.
     var state = snapshot[AmpelSignal.Ampel1_11];
 };
 
