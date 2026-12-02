@@ -1,4 +1,8 @@
 <Solution>
+  <Folder Name="/MEC/" />
+  <Folder Name="/MEC/Common/">
+    <Project Path="Common/AlgorithmenLib/AlgorithmenLib.csproj" />
+  </Folder>
   <Folder Name="/CARSYSTEM/" />
   <Folder Name="/CARSYSTEM/Ampel/">
     <Project Path="AmpelLogicClass/AmpelLib.csproj" />
