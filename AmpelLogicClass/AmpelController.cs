@@ -47,8 +47,13 @@ public sealed class AmpelController : IAsyncDisposable
             var now = DateTimeOffset.UtcNow;
             _mode = mode;
 
-            // - Aktive Notfälle behalten unabhängig vom Betriebsmodus Vorrang.
-            if (_emergencyRequests.Count > 0)
+            // - Eine bereits laufende Gelbphase bleibt auch bei Notfall und Moduswechsel bestehen.
+            if (_emergencyRequests.Count > 0 && _phase == AmpelPhase.Gelb)
+            {
+                // - Gelb-Timer und aktive Gelbsignale unverändert weiterlaufen lassen.
+            }
+            // - Aktive Notfälle behalten unabhängig vom Betriebsmodus Vorrang, sobald Gelb beendet ist.
+            else if (_emergencyRequests.Count > 0)
             {
                 ApplyEmergencyState(now);
             }
