@@ -72,7 +72,7 @@ public static class CompatibleGroupSelector
             var currentSet = new HashSet<T>(currentGroup);
             List<T> matched = requestOrder.Where(currentSet.Contains).ToList();
 
-            if (IsBetter(matched, currentGroup, bestMatchedRequests, bestGroup))
+            if (IsBetter(matched, currentGroup, bestMatchedRequests, bestGroup, requestOrder))
             {
                 bestMatchedRequests = matched;
                 bestGroup = new List<T>(currentGroup);
@@ -111,7 +111,8 @@ public static class CompatibleGroupSelector
         IReadOnlyList<T> candidateMatches,
         IReadOnlyList<T> candidateGroup,
         IReadOnlyList<T> bestMatches,
-        IReadOnlyList<T> bestGroup) where T : notnull
+        IReadOnlyList<T> bestGroup,
+        IReadOnlyList<T> requestOrder) where T : notnull
     {
         if (candidateMatches.Count != bestMatches.Count)
             return candidateMatches.Count > bestMatches.Count;
@@ -120,7 +121,7 @@ public static class CompatibleGroupSelector
         var candidateSet = new HashSet<T>(candidateMatches);
         var bestSet = new HashSet<T>(bestMatches);
 
-        foreach (T request in candidateMatches.Concat(bestMatches).Distinct())
+        foreach (T request in requestOrder)
         {
             bool candidateHas = candidateSet.Contains(request);
             bool bestHas = bestSet.Contains(request);
