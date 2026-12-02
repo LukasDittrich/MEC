@@ -38,7 +38,6 @@ public sealed class AmpelController : IAsyncDisposable
         lock (_sync)
         {
             _mode = mode;
-            _requests.Clear();
             _activeGroup = Array.Empty<AmpelSignal>();
             _phase = mode == AmpelOperationMode.Aus ? AmpelPhase.Aus : AmpelPhase.Grundstellung;
             SetAll(mode == AmpelOperationMode.Aus ? AmpelState.Aus : AmpelState.Rot);
