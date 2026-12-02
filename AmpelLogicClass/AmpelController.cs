@@ -25,6 +25,11 @@ public sealed class AmpelController : IAsyncDisposable
     private bool _blinkOn;
     private int _serviceIndex;
     private int _intervalIndex;
+    private bool _partialTransition;
+    private AmpelSignal[] _transitionOutGroup = Array.Empty<AmpelSignal>();
+    private AmpelSignal[] _transitionInGroup = Array.Empty<AmpelSignal>();
+    private AmpelSignal[] _plannedGroup = Array.Empty<AmpelSignal>();
+    private AmpelRequest _plannedRequest = AmpelRequest.Keine;
 
     /// <summary>Raised whenever the public ampel state changes. The event argument is AmpelReturnClass.</summary>
     public event EventHandler<AmpelReturnClass>? AmpelChaged;
@@ -97,8 +102,10 @@ public sealed class AmpelController : IAsyncDisposable
         AmpelReturnClass result;
         lock (_sync)
         {
-            // - Normale Anforderung einmalig in die Warteliste aufnehmen.
-            if (!_requests.Contains(request)) _requests.Add(request);
+            // - Anforderungen für bereits grüne Signale sind erfüllt und werden nicht erneut eingereiht.
+            var requestedSignal = ToSignal(request);
+            if (_states[requestedSignal] != AmpelStateEnum.Grün && !_requests.Contains(request))
+                _requests.Add(request);
             result = CreateReturn();
         }
         Publish(result);
@@ -115,6 +122,7 @@ public sealed class AmpelController : IAsyncDisposable
             if (!_emergencyRequests.Contains(request)) _emergencyRequests.Add(request);
 
             var now = DateTimeOffset.UtcNow;
+            _partialTransition = false;
             if (_phase == AmpelPhase.Grün)
             {
                 // - Grün-Timer sofort abbrechen und alle aktuell grünen Signale auf Gelb schalten.
@@ -279,6 +287,10 @@ public sealed class AmpelController : IAsyncDisposable
 
     private AmpelReturnClass? Advance(DateTimeOffset now)
     {
+        // - Teilwechsel behandeln einzelne Gelb- und Rot-Gelb-Signale, während kompatible Grünsignale bleiben.
+        if (_emergencyRequests.Count == 0 && _partialTransition)
+            return AdvancePartialTransition(now);
+
         // - Notfälle bleiben dauerhaft aktiv; ihre Übergangsphasen werden aber vollständig abgearbeitet.
         if (_emergencyRequests.Count > 0)
         {
@@ -377,11 +389,7 @@ public sealed class AmpelController : IAsyncDisposable
             if (_mode == AmpelOperationMode.Intervall && _requests.Count == 0)
             {
                 // - Im Intervallmodus die nächste Signalnummer aus der fortlaufenden Runde anfordern.
-                var intervalRequests = Enum.GetValues<AmpelRequest>()
-                    .Where(x => x != AmpelRequest.Keine)
-                    .ToArray();
-                _requests.Add(intervalRequests[_intervalIndex % intervalRequests.Length]);
-                _intervalIndex = (_intervalIndex + 1) % intervalRequests.Length;
+                AddNextIntervalRequest();
             }
 
             if (_requests.Count == 0)
@@ -426,13 +434,144 @@ public sealed class AmpelController : IAsyncDisposable
                 break;
 
             case AmpelPhase.Grün:
-                // - Grün beenden und für die aktive Gruppe die vollständige Gelbzeit starten.
-                SetAll(AmpelStateEnum.Rot);
-                foreach (var signal in _activeGroup) _states[signal] = AmpelStateEnum.Gelb;
-                _phase = AmpelPhase.Gelb;
-                _phaseEndsAt = now + _timing.Yellow;
+                // - Während Grün die älteste wartende Anforderung vorausschauend einplanen.
+                if (_mode == AmpelOperationMode.Intervall && _requests.Count == 0)
+                    AddNextIntervalRequest();
+
+                // - Ohne wartende Anforderung bleibt die aktuelle Grünphase unbegrenzt bestehen.
+                if (_requests.Count == 0)
+                {
+                    _phaseEndsAt = now + _timing.Green;
+                    return null;
+                }
+
+                BeginPartialTransition(now);
                 break;
         }
+        return CreateReturn();
+    }
+
+    private void AddNextIntervalRequest()
+    {
+        // - Im Intervallmodus die nächste Signalnummer aus der fortlaufenden Runde anfordern.
+        var intervalRequests = Enum.GetValues<AmpelRequest>()
+            .Where(x => x != AmpelRequest.Keine)
+            .ToArray();
+        _requests.Add(intervalRequests[_intervalIndex % intervalRequests.Length]);
+        _intervalIndex = (_intervalIndex + 1) % intervalRequests.Length;
+    }
+
+    private void BeginPartialTransition(DateTimeOffset now)
+    {
+        // - Die älteste Anforderung ist der feste Ausgangspunkt der nächsten kompatiblen Gruppe.
+        _plannedRequest = _requests[0];
+        var firstSignal = ToSignal(_plannedRequest);
+        var planned = new List<AmpelSignal> { firstSignal };
+
+        // - Bereits grüne Signale bleiben erhalten, sofern sie mit der ältesten Anforderung kompatibel sind.
+        foreach (var signal in _activeGroup)
+        {
+            if (!planned.Contains(signal) &&
+                planned.All(existing => _compatibility.CanCombine(existing, signal)))
+                planned.Add(signal);
+        }
+
+        // - Weitere wartende Anforderungen nur ergänzen, wenn sie zur gesamten Gruppe passen.
+        foreach (var request in _requests.Skip(1))
+        {
+            var signal = ToSignal(request);
+            if (!planned.Contains(signal) &&
+                planned.All(existing => _compatibility.CanCombine(existing, signal)))
+                planned.Add(signal);
+        }
+
+        // - Zusätzliche kompatible Signale wie bei der bisherigen Gruppenwahl berücksichtigen.
+        foreach (var signal in _compatibility.Items)
+        {
+            if (!planned.Contains(signal) &&
+                planned.All(existing => _compatibility.CanCombine(existing, signal)))
+                planned.Add(signal);
+        }
+
+        _plannedGroup = planned.ToArray();
+        _transitionOutGroup = _activeGroup.Where(x => !_plannedGroup.Contains(x)).ToArray();
+        _transitionInGroup = _plannedGroup.Where(x => !_activeGroup.Contains(x)).ToArray();
+
+        // - Anforderungen, die bereits durch die bestehende Grünphase erfüllt sind, verwerfen.
+        foreach (var signal in _activeGroup)
+            _requests.RemoveAll(x => ToSignal(x) == signal);
+
+        _partialTransition = true;
+
+        if (_transitionOutGroup.Length > 0)
+        {
+            // - Nur die nicht mehr benötigten Grünsignale auf Gelb schalten.
+            foreach (var signal in _transitionOutGroup)
+                _states[signal] = AmpelStateEnum.Gelb;
+            _phase = AmpelPhase.Gelb;
+            _phaseEndsAt = now + _timing.Yellow;
+            return;
+        }
+
+        if (_transitionInGroup.Length > 0)
+        {
+            // - Neue Signale mit Rot-Gelb vorbereiten; bestehende kompatible Grünsignale bleiben grün.
+            foreach (var signal in _transitionInGroup)
+                _states[signal] = AmpelStateEnum.RotGelb;
+            _phase = AmpelPhase.RotGelb;
+            _phaseEndsAt = now + _timing.RedYellow;
+            return;
+        }
+
+        // - Falls die älteste Anforderung bereits durch die aktive Gruppe erfüllt ist, Grün fortsetzen.
+        _requests.RemoveAll(x => _plannedGroup.Contains(ToSignal(x)));
+        _activeGroup = _plannedGroup;
+        _partialTransition = false;
+        _phase = AmpelPhase.Grün;
+        _phaseEndsAt = now + _timing.Green;
+    }
+
+    private AmpelReturnClass? AdvancePartialTransition(DateTimeOffset now)
+    {
+        // - Laufende Gelb- und Rot-Gelb-Zeiten niemals verkürzen.
+        if (now < _phaseEndsAt) return null;
+
+        if (_phase == AmpelPhase.Gelb)
+        {
+            // - Ausfahrende Signale werden rot; kompatible Grünsignale bleiben unverändert grün.
+            foreach (var signal in _transitionOutGroup)
+                _states[signal] = AmpelStateEnum.Rot;
+
+            if (_transitionInGroup.Length > 0)
+            {
+                // - Erst nach vollständigem Gelb die neuen Signale mit Rot-Gelb vorbereiten.
+                foreach (var signal in _transitionInGroup)
+                    _states[signal] = AmpelStateEnum.RotGelb;
+                _phase = AmpelPhase.RotGelb;
+                _phaseEndsAt = now + _timing.RedYellow;
+                return CreateReturn();
+            }
+        }
+        else if (_phase == AmpelPhase.RotGelb)
+        {
+            // - Neue Signale erhalten Grün, ohne die erhaltenen Grünsignale zu unterbrechen.
+            foreach (var signal in _transitionInGroup)
+                _states[signal] = AmpelStateEnum.Grün;
+        }
+
+        // - Neue aktive Gruppe übernehmen und nur die tatsächlich freigegebenen Anforderungen entfernen.
+        foreach (var signal in _plannedGroup)
+            _requests.RemoveAll(x => ToSignal(x) == signal);
+        _activeGroup = _plannedGroup.ToArray();
+        _currentRequest = _plannedRequest;
+        _currentEmergencyRequest = null;
+        _partialTransition = false;
+        _transitionOutGroup = Array.Empty<AmpelSignal>();
+        _transitionInGroup = Array.Empty<AmpelSignal>();
+        _plannedGroup = Array.Empty<AmpelSignal>();
+        _plannedRequest = AmpelRequest.Keine;
+        _phase = AmpelPhase.Grün;
+        _phaseEndsAt = now + _timing.Green;
         return CreateReturn();
     }
 
