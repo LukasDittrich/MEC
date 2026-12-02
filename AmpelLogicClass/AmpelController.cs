@@ -582,6 +582,18 @@ public sealed class AmpelController : IAsyncDisposable
         _transitionInGroup = Array.Empty<AmpelSignal>();
         _plannedGroup = Array.Empty<AmpelSignal>();
         _plannedRequest = AmpelRequest.Keine;
+
+        // - Wurde während des Teilwechsels ausgeschaltet, erst nach dem sicheren Übergang dunkel schalten.
+        if (_mode == AmpelOperationMode.Aus)
+        {
+            SetAll(AmpelStateEnum.Aus);
+            _activeGroup = Array.Empty<AmpelSignal>();
+            _currentRequest = AmpelRequest.Keine;
+            _phase = AmpelPhase.Aus;
+            _phaseEndsAt = DateTimeOffset.MaxValue;
+            return CreateReturn();
+        }
+
         _phase = AmpelPhase.Grün;
         _phaseEndsAt = now + _timing.Green;
         return CreateReturn();
