@@ -24,6 +24,7 @@ public sealed class AmpelController : IAsyncDisposable
     private DateTimeOffset _phaseEndsAt, _nextBlinkAt;
     private bool _blinkOn;
     private int _serviceIndex;
+    private int _intervalIndex;
 
     /// <summary>Raised whenever the public ampel state changes. The event argument is AmpelReturnClass.</summary>
     public event EventHandler<AmpelReturnClass>? AmpelChaged;
@@ -43,14 +44,36 @@ public sealed class AmpelController : IAsyncDisposable
         AmpelReturnClass result;
         lock (_sync)
         {
+            var now = DateTimeOffset.UtcNow;
             _mode = mode;
-            _activeGroup = Array.Empty<AmpelSignal>();
-            _currentRequest = AmpelRequest.Keine;
-            _currentEmergencyRequest = null;
-            _phase = mode == AmpelOperationMode.Aus ? AmpelPhase.Aus : AmpelPhase.Grundstellung;
-            SetAll(mode == AmpelOperationMode.Aus ? AmpelStateEnum.Aus : AmpelStateEnum.Rot);
-            _phaseEndsAt = DateTimeOffset.UtcNow;
-            _nextBlinkAt = DateTimeOffset.UtcNow;
+
+            // - Aktive Notfälle behalten unabhängig vom Betriebsmodus Vorrang.
+            if (_emergencyRequests.Count > 0)
+            {
+                ApplyEmergencyState(now);
+            }
+            // - Laufendes Grün wird beim Moduswechsel zuerst regulär gelb.
+            // - Die begonnene Gelbzeit läuft vollständig ab.
+            else if (_phase == AmpelPhase.Grün)
+            {
+                foreach (var signal in _activeGroup)
+                    _states[signal] = AmpelStateEnum.Gelb;
+                _phase = AmpelPhase.Gelb;
+                _phaseEndsAt = now + _timing.Yellow;
+            }
+            // - Eine bereits laufende Gelbphase wird nicht zurückgesetzt.
+            else if (_phase != AmpelPhase.Gelb)
+            {
+                _activeGroup = Array.Empty<AmpelSignal>();
+                _currentRequest = AmpelRequest.Keine;
+                _currentEmergencyRequest = null;
+                _phase = mode == AmpelOperationMode.Aus ? AmpelPhase.Aus : AmpelPhase.Grundstellung;
+                SetAll(mode == AmpelOperationMode.Aus ? AmpelStateEnum.Aus : AmpelStateEnum.Rot);
+                _phaseEndsAt = now;
+            }
+
+            // - Blink- und Service-Takt für den neuen Modus neu starten.
+            _nextBlinkAt = now;
             _blinkOn = false;
             _serviceIndex = 0;
             result = CreateReturn();
@@ -58,7 +81,7 @@ public sealed class AmpelController : IAsyncDisposable
         Publish(result);
     }
 
-    /// <summary>Normale Anforderung: wird nach abgeschlossener Grün- und Gelbphase entfernt.</summary>
+    /// <summary>Normale Anforderung: wird nach dem tatsächlichen Grünbeginn aus der Warteliste entfernt.</summary>
     public void Request(AmpelRequest request)
     {
         if (request == AmpelRequest.Keine || !Enum.IsDefined(request))
@@ -66,20 +89,26 @@ public sealed class AmpelController : IAsyncDisposable
         AmpelReturnClass result;
         lock (_sync)
         {
+            // - Normale Anforderung einmalig in die Warteliste aufnehmen.
             if (!_requests.Contains(request)) _requests.Add(request);
             result = CreateReturn();
         }
         Publish(result);
     }
 
-    /// <summary>Aktiviert eine dauerhafte Notfallanforderung. Sie wird nicht automatisch entfernt.</summary>
+    /// <summary>Aktiviert eine dauerhafte Notfallanforderung. Sie wird nur manuell gelöscht.</summary>
     public void EmergencyRequest(AmpelEmergencyRequest request)
     {
         if (!Enum.IsDefined(request)) throw new ArgumentOutOfRangeException(nameof(request));
         AmpelReturnClass result;
         lock (_sync)
         {
+            // - Notfall einmalig registrieren.
             if (!_emergencyRequests.Contains(request)) _emergencyRequests.Add(request);
+
+            // - Laufende Grün-/Gelb-/Rot-Gelb-Zeit sofort abbrechen.
+            // - Genau ein Notfall erhält dauerhaft Grün; mehrere Notfälle erzwingen All-Rot.
+            ApplyEmergencyState(DateTimeOffset.UtcNow);
             result = CreateReturn();
         }
         Publish(result);
@@ -92,9 +121,23 @@ public sealed class AmpelController : IAsyncDisposable
         bool removed;
         lock (_sync)
         {
+            // - Notfall aus der aktiven Liste entfernen.
             removed = _emergencyRequests.Remove(request);
-            if (_currentEmergencyRequest == request && _phase == AmpelPhase.Grundstellung)
-                _currentEmergencyRequest = null;
+            if (removed)
+            {
+                // - Verbleibenden einzelnen Notfall übernehmen oder Normalbetrieb vorbereiten.
+                if (_emergencyRequests.Count > 0)
+                    ApplyEmergencyState(DateTimeOffset.UtcNow);
+                else
+                {
+                    _activeGroup = Array.Empty<AmpelSignal>();
+                    _currentEmergencyRequest = null;
+                    _currentRequest = AmpelRequest.Keine;
+                    _phase = _mode == AmpelOperationMode.Aus ? AmpelPhase.Aus : AmpelPhase.Grundstellung;
+                    SetAll(_mode == AmpelOperationMode.Aus ? AmpelStateEnum.Aus : AmpelStateEnum.Rot);
+                    _phaseEndsAt = DateTimeOffset.UtcNow + _timing.AllRed;
+                }
+            }
             result = CreateReturn();
         }
         if (removed) Publish(result);
@@ -105,7 +148,12 @@ public sealed class AmpelController : IAsyncDisposable
     {
         AmpelReturnClass result;
         bool removed;
-        lock (_sync) { removed = _requests.Remove(request); result = CreateReturn(); }
+        lock (_sync)
+        {
+            // - Normale Anforderung aus der Warteliste entfernen.
+            removed = _requests.Remove(request);
+            result = CreateReturn();
+        }
         if (removed) Publish(result);
         return removed;
     }
@@ -113,11 +161,16 @@ public sealed class AmpelController : IAsyncDisposable
     public void ClearRequests()
     {
         AmpelReturnClass result;
-        lock (_sync) { _requests.Clear(); result = CreateReturn(); }
+        lock (_sync)
+        {
+            // - Alle normalen Anforderungen verwerfen.
+            _requests.Clear();
+            result = CreateReturn();
+        }
         Publish(result);
     }
 
-    // Namen der ursprünglichen AmpelLogic-Schnittstelle als direkte Methoden.
+    // - Kompatibilitätsnamen der ursprünglichen AmpelLogic-Schnittstelle.
     public void Anfrage(AmpelRequest request) => Request(request);
     public void NotfallAnfrage(AmpelEmergencyRequest request) => EmergencyRequest(request);
     public bool NotfallAnfrageLöschen(AmpelEmergencyRequest request) => CancelEmergencyRequest(request);
@@ -127,6 +180,7 @@ public sealed class AmpelController : IAsyncDisposable
     {
         lock (_sync)
         {
+            // - Hintergrundschleife nur einmal starten.
             if (_worker is { IsCompleted: false }) return Task.CompletedTask;
             _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _worker = RunAsync(_cts.Token);
@@ -137,7 +191,12 @@ public sealed class AmpelController : IAsyncDisposable
     public async Task StopAsync()
     {
         Task? worker;
-        lock (_sync) { _cts?.Cancel(); worker = _worker; }
+        lock (_sync)
+        {
+            // - Hintergrundschleife beenden.
+            _cts?.Cancel();
+            worker = _worker;
+        }
         if (worker is not null)
         {
             try { await worker.ConfigureAwait(false); }
@@ -147,6 +206,7 @@ public sealed class AmpelController : IAsyncDisposable
         AmpelReturnClass result;
         lock (_sync)
         {
+            // - Anlage vollständig ausschalten und Laufzeitressourcen freigeben.
             SetAll(AmpelStateEnum.Aus);
             _mode = AmpelOperationMode.Aus;
             _phase = AmpelPhase.Aus;
@@ -154,13 +214,16 @@ public sealed class AmpelController : IAsyncDisposable
             _currentRequest = AmpelRequest.Keine;
             _currentEmergencyRequest = null;
             result = CreateReturn();
-            _cts?.Dispose(); _cts = null; _worker = null;
+            _cts?.Dispose();
+            _cts = null;
+            _worker = null;
         }
         Publish(result);
     }
 
     private async Task RunAsync(CancellationToken token)
     {
+        // - Taktgeber für die zyklische Zustandsverarbeitung.
         using var timer = new PeriodicTimer(_timing.TickInterval);
         while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
         {
@@ -172,13 +235,33 @@ public sealed class AmpelController : IAsyncDisposable
 
     private AmpelReturnClass? Advance(DateTimeOffset now)
     {
+        // - Aktive Notfälle bleiben ohne Timer dauerhaft bestehen.
+        if (_emergencyRequests.Count > 0) return null;
+
+        // - Eine begonnene Gelbphase wird auch nach einem Moduswechsel vollständig beendet.
+        if (_phase == AmpelPhase.Gelb)
+        {
+            if (now < _phaseEndsAt) return null;
+            SetAll(_mode == AmpelOperationMode.Aus ? AmpelStateEnum.Aus : AmpelStateEnum.Rot);
+            _activeGroup = Array.Empty<AmpelSignal>();
+            _currentRequest = AmpelRequest.Keine;
+            _currentEmergencyRequest = null;
+            _phase = _mode == AmpelOperationMode.Aus ? AmpelPhase.Aus : AmpelPhase.Grundstellung;
+            _phaseEndsAt = now + _timing.AllRed;
+            return CreateReturn();
+        }
+
         switch (_mode)
         {
-            case AmpelOperationMode.Aus: return null;
+            case AmpelOperationMode.Aus:
+                // - Im ausgeschalteten Modus bleiben sämtliche Signale dunkel.
+                return null;
+
             case AmpelOperationMode.Standby:
+                // - Nur die vorgesehenen Fahrzeugampeln blinken gelb; alle übrigen bleiben aus.
                 if (now < _nextBlinkAt) return null;
                 _blinkOn = !_blinkOn;
-                SetAll(AmpelStateEnum.Rot);
+                SetAll(AmpelStateEnum.Aus);
                 foreach (var signal in Enum.GetValues<AmpelSignal>())
                     if ((int)signal / 100 == 2 && (int)signal % 10 != 3)
                         _states[signal] = _blinkOn ? AmpelStateEnum.Gelb : AmpelStateEnum.Aus;
@@ -187,6 +270,7 @@ public sealed class AmpelController : IAsyncDisposable
                 return CreateReturn();
 
             case AmpelOperationMode.Service:
+                // - Servicebetrieb schaltet jeweils ein Signal für die eingestellte Schrittzeit.
                 if (now < _phaseEndsAt) return null;
                 var all = Enum.GetValues<AmpelSignal>();
                 SetAll(AmpelStateEnum.Rot);
@@ -197,8 +281,11 @@ public sealed class AmpelController : IAsyncDisposable
 
             case AmpelOperationMode.Intervall:
             case AmpelOperationMode.Abfrage:
+                // - Beide regulären Betriebsarten verwenden dieselbe sichere Phasensteuerung.
                 return AdvanceNormal(now);
-            default: return null;
+
+            default:
+                return null;
         }
     }
 
@@ -206,43 +293,35 @@ public sealed class AmpelController : IAsyncDisposable
     {
         if (_phase == AmpelPhase.Grundstellung)
         {
+            // - All-Rot-Zeit vor dem nächsten Signalwechsel abwarten.
             if (now < _phaseEndsAt) return null;
 
-            // Notfälle haben Vorrang vor normalen Anforderungen.
-            // Sie bleiben in der Liste und werden nach jedem Umlauf erneut bedient.
-            if (_emergencyRequests.Count > 0)
+            if (_mode == AmpelOperationMode.Intervall && _requests.Count == 0)
             {
-                var emergencySignals = _emergencyRequests
-                    .SelectMany(GetEmergencySignals)
-                    .Distinct()
+                // - Im Intervallmodus die nächste Signalnummer aus der fortlaufenden Runde anfordern.
+                var intervalRequests = Enum.GetValues<AmpelRequest>()
+                    .Where(x => x != AmpelRequest.Keine)
                     .ToArray();
-                var selection = CompatibleGroupSelector.SelectBestGroup(emergencySignals, _compatibility);
-                // Bei Notfällen ausschließlich die explizit angeforderten Fahrzeugsignale
-                // schalten. Kompatible Zusatzsignale (insbesondere Fußgänger) bleiben rot.
-                var emergencySignalSet = emergencySignals.ToHashSet();
-                _activeGroup = selection.Group.Where(emergencySignalSet.Contains).ToArray();
-                _currentEmergencyRequest = _emergencyRequests.FirstOrDefault();
-                _currentRequest = AmpelRequest.Keine;
+                _requests.Add(intervalRequests[_intervalIndex % intervalRequests.Length]);
+                _intervalIndex = (_intervalIndex + 1) % intervalRequests.Length;
             }
-            else
+
+            if (_requests.Count == 0)
             {
-                if (_mode == AmpelOperationMode.Intervall && _requests.Count == 0)
-                    _requests.AddRange(new[] { AmpelRequest.Anfrage1_11, AmpelRequest.Anfrage1_21 });
-
-                if (_requests.Count == 0)
-                {
-                    SetAll(AmpelStateEnum.Rot);
-                    _phaseEndsAt = now + _timing.TickInterval;
-                    return null;
-                }
-
-                var requestedSignals = _requests.Select(ToSignal).ToArray();
-                var selection = CompatibleGroupSelector.SelectBestGroup(requestedSignals, _compatibility);
-                _activeGroup = selection.Group.ToArray();
-                _currentRequest = _requests.First(x => selection.MatchedRequests.Contains(ToSignal(x)));
-                _currentEmergencyRequest = null;
+                // - Ohne normale Anforderung bleibt die Anlage auf All-Rot.
+                SetAll(AmpelStateEnum.Rot);
+                _phaseEndsAt = now + _timing.TickInterval;
+                return null;
             }
 
+            // - Eine kompatible Gruppe aus den aktuell wartenden Anforderungen auswählen.
+            var requestedSignals = _requests.Select(ToSignal).ToArray();
+            var selection = CompatibleGroupSelector.SelectBestGroup(requestedSignals, _compatibility);
+            _activeGroup = selection.Group.ToArray();
+            _currentRequest = _requests.First(x => selection.MatchedRequests.Contains(ToSignal(x)));
+            _currentEmergencyRequest = null;
+
+            // - Vor dem Freigeben alle Signale sperren und die Rot-Gelb-Phase starten.
             SetAll(AmpelStateEnum.Rot);
             foreach (var signal in _activeGroup) _states[signal] = AmpelStateEnum.RotGelb;
             _phase = AmpelPhase.RotGelb;
@@ -250,37 +329,57 @@ public sealed class AmpelController : IAsyncDisposable
             return CreateReturn();
         }
 
+        // - Laufende Phasen erst nach Ablauf ihrer jeweiligen Zeit weiterschalten.
         if (now < _phaseEndsAt) return null;
+
         switch (_phase)
         {
             case AmpelPhase.RotGelb:
+                // - Freigegebene Gruppe auf Grün schalten; übrige Signale bleiben rot.
                 SetAll(AmpelStateEnum.Rot);
                 foreach (var signal in _activeGroup) _states[signal] = AmpelStateEnum.Grün;
-                // Normale Anforderungen gelten ab dem tatsächlichen Grünbeginn als bedient.
-                // Notfallanforderungen bleiben unabhängig davon dauerhaft aktiv.
-                if (_currentEmergencyRequest is null)
-                {
-                    foreach (var signal in _activeGroup)
-                        _requests.RemoveAll(x => ToSignal(x) == signal);
-                }
-                _phase = AmpelPhase.Grün; _phaseEndsAt = now + _timing.Green;
+
+                // - Normale Anforderungen beim tatsächlichen Grünbeginn aus der Warteliste entfernen.
+                foreach (var signal in _activeGroup)
+                    _requests.RemoveAll(x => ToSignal(x) == signal);
+
+                _phase = AmpelPhase.Grün;
+                _phaseEndsAt = now + _timing.Green;
                 break;
 
             case AmpelPhase.Grün:
-                foreach (var signal in _activeGroup) _states[signal] = AmpelStateEnum.Gelb;
-                _phase = AmpelPhase.Gelb; _phaseEndsAt = now + _timing.Yellow;
-                break;
-
-            case AmpelPhase.Gelb:
+                // - Grün beenden und für die aktive Gruppe die vollständige Gelbzeit starten.
                 SetAll(AmpelStateEnum.Rot);
-                _activeGroup = Array.Empty<AmpelSignal>();
-                _currentRequest = AmpelRequest.Keine;
-                _currentEmergencyRequest = null;
-                _phase = AmpelPhase.Grundstellung;
-                _phaseEndsAt = now + _timing.AllRed;
+                foreach (var signal in _activeGroup) _states[signal] = AmpelStateEnum.Gelb;
+                _phase = AmpelPhase.Gelb;
+                _phaseEndsAt = now + _timing.Yellow;
                 break;
         }
         return CreateReturn();
+    }
+
+    private void ApplyEmergencyState(DateTimeOffset now)
+    {
+        // - Sofort alle laufenden Phasen und Grün-Timer abbrechen.
+        SetAll(AmpelStateEnum.Rot);
+        _currentRequest = AmpelRequest.Keine;
+        _phaseEndsAt = DateTimeOffset.MaxValue;
+
+        if (_emergencyRequests.Count != 1)
+        {
+            // - Bei mehreren gleichzeitigen Notfällen bleibt die komplette Anlage auf Rot.
+            _activeGroup = Array.Empty<AmpelSignal>();
+            _currentEmergencyRequest = null;
+            _phase = AmpelPhase.Grundstellung;
+            return;
+        }
+
+        // - Genau eine Notfallrichtung erhält dauerhaft Grün; alle anderen Signale bleiben rot.
+        _currentEmergencyRequest = _emergencyRequests[0];
+        _activeGroup = GetEmergencySignals(_currentEmergencyRequest.Value).ToArray();
+        foreach (var signal in _activeGroup)
+            _states[signal] = AmpelStateEnum.Grün;
+        _phase = AmpelPhase.Grün;
     }
 
     private static AmpelSignal ToSignal(AmpelRequest request) => (AmpelSignal)(int)request;
@@ -288,20 +387,26 @@ public sealed class AmpelController : IAsyncDisposable
     private static IEnumerable<AmpelSignal> GetEmergencySignals(AmpelEmergencyRequest request) =>
         request switch
         {
+            // - Notfallrichtung 1.1: die beiden zugehörigen Fahrzeugampeln.
             AmpelEmergencyRequest.NotfallAnfrage1_1 => new[] { AmpelSignal.Ampel1_11, AmpelSignal.Ampel1_12 },
+            // - Notfallrichtung 1.2: die beiden zugehörigen Fahrzeugampeln.
             AmpelEmergencyRequest.NotfallAnfrage1_2 => new[] { AmpelSignal.Ampel1_21, AmpelSignal.Ampel1_22 },
+            // - Notfallrichtung 2.1: die beiden zugehörigen Fahrzeugampeln.
             AmpelEmergencyRequest.NotfallAnfrage2_1 => new[] { AmpelSignal.Ampel2_11, AmpelSignal.Ampel2_12 },
+            // - Notfallrichtung 2.2: die beiden zugehörigen Fahrzeugampeln.
             AmpelEmergencyRequest.NotfallAnfrage2_2 => new[] { AmpelSignal.Ampel2_21, AmpelSignal.Ampel2_22 },
             _ => Array.Empty<AmpelSignal>()
         };
 
     private void SetAll(AmpelStateEnum state)
     {
+        // - Einheitlichen Zustand auf alle zwölf Signale anwenden.
         foreach (var key in _states.Keys.ToArray()) _states[key] = state;
     }
 
     private AmpelReturnClass CreateReturn()
     {
+        // - Internen Signalzustand in das öffentliche Snapshot-Objekt übertragen.
         AmpelStateEnum Get(AmpelSignal signal) => _states[signal];
         return new AmpelReturnClass
         {
@@ -330,7 +435,8 @@ public sealed class AmpelController : IAsyncDisposable
             PendingRequests = _requests.ToArray(),
             PendingEmergencyRequests = _emergencyRequests.ToArray(),
             ActiveGroup = _activeGroup.ToArray(),
-            PhaseTimeRemaining = _phaseEndsAt > DateTimeOffset.UtcNow
+            PhaseTimeRemaining = _phaseEndsAt > DateTimeOffset.UtcNow &&
+                _phaseEndsAt != DateTimeOffset.MaxValue
                 ? _phaseEndsAt - DateTimeOffset.UtcNow : TimeSpan.Zero
         };
     }
