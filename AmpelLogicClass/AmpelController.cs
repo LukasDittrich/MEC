@@ -217,7 +217,10 @@ public sealed class AmpelController : IAsyncDisposable
                     .Distinct()
                     .ToArray();
                 var selection = CompatibleGroupSelector.SelectBestGroup(emergencySignals, _compatibility);
-                _activeGroup = selection.Group.ToArray();
+                // Bei Notfällen ausschließlich die explizit angeforderten Fahrzeugsignale
+                // schalten. Kompatible Zusatzsignale (insbesondere Fußgänger) bleiben rot.
+                var emergencySignalSet = emergencySignals.ToHashSet();
+                _activeGroup = selection.Group.Where(emergencySignalSet.Contains).ToArray();
                 _currentEmergencyRequest = _emergencyRequests.FirstOrDefault();
                 _currentRequest = AmpelRequest.Keine;
             }
@@ -318,8 +321,11 @@ public sealed class AmpelController : IAsyncDisposable
             OperationMode = _mode,
             CurrentRequest = _currentRequest,
             CurrentEmergencyRequest = _currentEmergencyRequest,
-            CurrentState = _activeGroup.Length == 0 ? AmpelStateEnum.Aus :
-                _states[_activeGroup[0]],
+            CurrentState = _states.Values.Contains(AmpelStateEnum.Grün) ? AmpelStateEnum.Grün :
+                _states.Values.Contains(AmpelStateEnum.RotGelb) ? AmpelStateEnum.RotGelb :
+                _states.Values.Contains(AmpelStateEnum.Gelb) ? AmpelStateEnum.Gelb :
+                _states.Values.All(x => x == AmpelStateEnum.Aus) ? AmpelStateEnum.Aus :
+                AmpelStateEnum.Rot,
             Phase = _phase,
             PendingRequests = _requests.ToArray(),
             PendingEmergencyRequests = _emergencyRequests.ToArray(),
