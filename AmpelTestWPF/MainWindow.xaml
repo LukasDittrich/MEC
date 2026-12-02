@@ -6,7 +6,27 @@
         xmlns:local="clr-namespace:AmpelTestWPF"
         mc:Ignorable="d"
         Title="MainWindow" Height="450" Width="800">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
     <Grid>
-
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="139*"/>
+            <ColumnDefinition Width="661*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="95*"/>
+            <RowDefinition Height="122*"/>
+        </Grid.RowDefinitions>
+        <local:Ampel x:Name="Ampel1" Width="25" Height="75" />
+        <ComboBox x:Name="ComboBox"  SelectionChanged="ComboBox_SelectionChanged" Grid.Column="0" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,106,650,105" />
+        <Frame Grid.Column="2" Grid.RowSpan="2">
+            <Frame.Content>
+                <local:AmpelOverView/>
+            </Frame.Content>
+        </Frame>
     </Grid>
 </Window>

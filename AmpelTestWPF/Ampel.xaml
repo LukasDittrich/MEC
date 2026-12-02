@@ -1,0 +1,23 @@
+﻿<UserControl x:Class="AmpelTestWPF.Ampel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
+             xmlns:local="clr-namespace:AmpelTestWPF"
+             mc:Ignorable="d" 
+             d:DesignHeight="333" d:DesignWidth="111">
+    <Grid Background="Black">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Ellipse x:Name="RED" Grid.Row="0" Margin="5" Fill="#FF640000" />
+        <Ellipse x:Name="YELLOW" Grid.Row="1" Margin="5" Fill="#FF646400" />
+        <Ellipse x:Name="GREEN" Grid.Row="2" Margin="5" Fill="#FF006400" />
+
+
+
+    </Grid>
+</UserControl>
