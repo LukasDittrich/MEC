@@ -1,48 +1,52 @@
-﻿using AmpelLib;
-using System;
-using System.Collections.Generic;
-using System.Text;
+using AmpelLib;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Documents;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Navigation;
-using System.Windows.Shapes;
 
 namespace AmpelTestWPF
 {
-	/// <summary>
-	/// Interaction logic for AmpelOverView.xaml
-	/// </summary>
-	public partial class AmpelOverView : Page
-	{
-		public AmpelOverView()
-		{
-			InitializeComponent();
-			App.AmpelLogic.AmpelChaged += AmpelLogic_AmpelChaged;
-		}
+    public partial class AmpelOverView : Page
+    {
+        public AmpelOverView()
+        {
+            InitializeComponent();
 
-		private void AmpelLogic_AmpelChaged(object? sender, AmpelReturnClass e)
-		{
-			Ampel1_11.ChangeCollor(e.Ampel1_11);
-			Ampel1_12.ChangeCollor(e.Ampel1_12);
-			Ampel1_13.ChangeCollor(e.Ampel1_13);
-			Ampel1_21.ChangeCollor(e.Ampel1_21);
-			Ampel1_22.ChangeCollor(e.Ampel1_22);
-			Ampel1_23.ChangeCollor(e.Ampel1_23);
+            Loaded += AmpelOverView_Loaded;
+            Unloaded += AmpelOverView_Unloaded;
+        }
 
-			Ampel2_11.ChangeCollor(e.Ampel2_11);
-			Ampel2_12.ChangeCollor(e.Ampel2_12);
-			Ampel2_13.ChangeCollor(e.Ampel2_13);
-			Ampel2_21.ChangeCollor(e.Ampel2_21);
-			Ampel2_22.ChangeCollor(e.Ampel2_22);
-			Ampel2_23.ChangeCollor(e.Ampel2_23);
+        private void AmpelOverView_Loaded(object sender, RoutedEventArgs e)
+        {
+            App.AmpelLogic.AmpelChaged += AmpelLogic_AmpelChaged;
+            UpdateLights(App.AmpelLogic.Controller.Snapshot);
+        }
 
+        private void AmpelOverView_Unloaded(object sender, RoutedEventArgs e)
+        {
+            App.AmpelLogic.AmpelChaged -= AmpelLogic_AmpelChaged;
+        }
 
+        private void AmpelLogic_AmpelChaged(object? sender, AmpelReturnClass e)
+        {
+            // The controller raises its event from its worker thread.
+            // WPF controls must only be updated on the Dispatcher thread.
+            Dispatcher.InvokeAsync(() => UpdateLights(e));
+        }
 
-		}
-	}
+        private void UpdateLights(AmpelReturnClass state)
+        {
+            Ampel1_11.ChangeCollor(state.Ampel1_11);
+            Ampel1_12.ChangeCollor(state.Ampel1_12);
+            Ampel1_13.ChangeCollor(state.Ampel1_13);
+            Ampel1_21.ChangeCollor(state.Ampel1_21);
+            Ampel1_22.ChangeCollor(state.Ampel1_22);
+            Ampel1_23.ChangeCollor(state.Ampel1_23);
+
+            Ampel2_11.ChangeCollor(state.Ampel2_11);
+            Ampel2_12.ChangeCollor(state.Ampel2_12);
+            Ampel2_13.ChangeCollor(state.Ampel2_13);
+            Ampel2_21.ChangeCollor(state.Ampel2_21);
+            Ampel2_22.ChangeCollor(state.Ampel2_22);
+            Ampel2_23.ChangeCollor(state.Ampel2_23);
+        }
+    }
 }
