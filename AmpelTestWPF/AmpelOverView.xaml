@@ -88,8 +88,8 @@
         <local:Ampel x:Name="Ampel2_12"  Grid.Row="0" Grid.Column="2" Height="60" Width="20" VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
 
         <local:Ampel x:Name="Ampel2_23"  Grid.Row="4" Grid.Column="4" Height="60" Width="20" VerticalAlignment="Center" HorizontalAlignment="Left"/>
-        <local:Ampel x:Name="Ampel2_21"  Grid.Row="4" Grid.Column="2" Height="60" Width="20" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-        <local:Ampel x:Name="Ampel2_22"  Grid.Row="4" Grid.Column="3" Height="60" Width="20" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+        <local:Ampel x:Name="Ampel2_22"  Grid.Row="4" Grid.Column="2" Height="60" Width="20" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+        <local:Ampel x:Name="Ampel2_21"  Grid.Row="4" Grid.Column="3" Height="60" Width="20" VerticalAlignment="Center" HorizontalAlignment="Center"/>
 
         <local:Ampel x:Name="Ampel1_13"  Grid.Row="0" Grid.Column="4" Height="60" Width="20" VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
         <local:Ampel x:Name="Ampel1_11"  Grid.Row="1" Grid.Column="4" Height="60" Width="20" VerticalAlignment="Center" HorizontalAlignment="Left"/>
